@@ -1,0 +1,16 @@
+# build output
+/target
+/web/dist
+**/node_modules
+
+# stray npm install folder (not part of the project)
+/web/web/
+
+# user's own config (config.example.toml is the template)
+config.toml
+
+# local / tool state
+*.log
+.env
+.claude/settings.local.json
+.wolf/

@@ -1,0 +1,34 @@
+# Copy to config.toml (next to the exe or in the working directory), or pass --config <path>.
+
+# Loopback only: the app is meant for local use.
+bind = "127.0.0.1:7878"
+
+# Folders/drives registered on startup. They are not scanned automatically: use Rescan in the
+# UI (gear icon), where more folders can also be added.
+roots = ['D:\', 'E:\Photos']
+
+# Where the database, search index and thumbnail cache live.
+# Default: %LOCALAPPDATA%\PrivateExplorer
+# data_dir = 'D:\PrivateExplorerData'
+
+# I/O threads while scanning (2 is gentle on HDDs; 4 is fine on NVMe).
+scan_threads = 2
+# Threads rendering thumbnails through the Windows Shell.
+thumb_workers = 2
+# Upper bound of the thumbnail cache on disk (MiB).
+thumb_cache_mb = 512
+
+# Names skipped everywhere (exact, case-insensitive).
+exclude = ["$RECYCLE.BIN", "System Volume Information", "$WinREAgent", "node_modules", ".git"]
+
+# Only index these folders (each must be inside a root). Only the included folders, their
+# contents, and the folders on the way to them are scanned and shown. A root with no include
+# inside it shows nothing. Empty (default) = index whole roots. Restart to apply.
+# include = ['D:\Photos\2024']
+
+# Rescan every root on startup. Default false: the cached index is served and scans run only
+# when you click Rescan.
+scan_on_startup = false
+
+# Open the UI in the default browser on startup (also: --open).
+open_browser = false
