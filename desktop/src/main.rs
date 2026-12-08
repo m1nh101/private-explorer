@@ -2,7 +2,7 @@
 //!
 //! The indexing engine (`engine::Core`) runs in-process and is called directly:
 //! no HTTP server, no port, no WebView. The UI is egui drawn with OpenGL (eframe's glow
-//! renderer); videos play through libmpv rendering into a GL texture (`mpv.rs`).
+//! renderer); videos play through Media Foundation into a GL texture (`video`).
 //!
 //! Release builds are GUI-subsystem executables (no console); they log to
 //! `%LOCALAPPDATA%\PrivateExplorer\logs\desktop.log`.
@@ -14,12 +14,12 @@ mod engine;
 mod bridge;
 mod format;
 mod icons;
-mod mpv;
 mod platform;
 mod shot;
 mod store;
 mod theme;
 mod thumbs;
+mod video;
 mod views;
 mod widgets;
 
@@ -40,10 +40,13 @@ fn main() {
 
 fn run() -> Result<()> {
     // A second launch brings the running window to the front and exits.
-    let Some(_instance) = platform::single_instance() else {
+    // Debug test runs (`PE_TEST_PASSWORD`, own data_dir) may run beside the user's instance.
+    let test_run = cfg!(debug_assertions) && std::env::var_os("PE_TEST_PASSWORD").is_some();
+    let _instance = if test_run { None } else { platform::single_instance() };
+    if !test_run && _instance.is_none() {
         tracing::info!("already running; focused the existing window");
         return Ok(());
-    };
+    }
 
     let cfg = Arc::new(Config::load()?);
     let rt = tokio::runtime::Builder::new_multi_thread()

@@ -1,10 +1,10 @@
 //! Video player: centered modal with a playlist, keyboard control,
-//! resume positions and an on-screen display. Frames come from libmpv (`mpv.rs`).
+//! resume positions and an on-screen display. Frames come from Media Foundation (`video`).
 
 use crate::app::App;
 use crate::format;
 use crate::icons::Glyph;
-use crate::mpv::{Engine, Surface};
+use crate::video::{Engine, Surface};
 use crate::store::{worth_resuming, Resume};
 use crate::theme::{self, player as pc};
 use crate::thumbs::{Key as ThumbKey, Thumb};
@@ -38,7 +38,7 @@ pub struct Player {
     pos: Pos,
     volume: f64,
     muted: bool,
-    /// The current file still has to be handed to mpv.
+    /// The current file still has to be handed to the engine.
     need_load: bool,
     /// Resume position to apply once the file is loaded.
     pending_resume: Option<f64>,
@@ -121,7 +121,7 @@ impl Player {
     }
 }
 
-/// Lazily start mpv (needs the GL context, only available during `update`).
+/// Lazily start the video engine (needs the GL context, only available during `update`).
 fn engine<'a>(app: &'a mut App, ctx: &egui::Context, frame: &eframe::Frame) -> Result<&'a mut Engine, String> {
     if app.video.is_none() {
         let r = match frame.gl() {
@@ -132,7 +132,7 @@ fn engine<'a>(app: &'a mut App, ctx: &egui::Context, frame: &eframe::Frame) -> R
                 };
                 surface.and_then(|s| {
                     app.video_surface = Some(s);
-                    Engine::new(ctx)
+                    Engine::new(ctx, gl)
                 })
             }
             None => Err("OpenGL is not available".into()),
@@ -178,7 +178,7 @@ fn run(app: &mut App, pl: &mut Player, ctx: &egui::Context, frame: &mut eframe::
                     }
                     let e = app.video.as_mut().unwrap().as_mut().unwrap();
                     e.set_volume(pl.volume);
-                    e.set_flag("mute", pl.muted);
+                    e.set_muted(pl.muted);
                     e.load(&path);
                     pl.pending_resume = app.resume.get(&pl.pos.key);
                 }
@@ -243,7 +243,7 @@ fn run(app: &mut App, pl: &mut Player, ctx: &egui::Context, frame: &mut eframe::
                 }
                 if let Some(e) = e {
                     e.set_volume(pl.volume);
-                    e.set_flag("mute", pl.muted);
+                    e.set_muted(pl.muted);
                 }
                 pl.flash(format!("Volume {}%", (pl.volume * 100.0).round()));
             }
@@ -254,7 +254,7 @@ fn run(app: &mut App, pl: &mut Player, ctx: &egui::Context, frame: &mut eframe::
                     pl.go_to(i, &mut app.resume);
                 } else if let (Some(e), Some(d)) = (e, pl.pos.dur) {
                     let t = (pl.pos.t + if back { -SEEK_S } else { SEEK_S }).clamp(0.0, d);
-                    e.seek_to(t);
+                    e.seek_fast(t);
                     pl.pos.t = t;
                     pl.ended_handled = false;
                     pl.flash(format!("{}{}s · {}", if back { "−" } else { "+" }, SEEK_S, format::duration_s(t)));
@@ -345,7 +345,7 @@ fn toggle_pause(pl: &mut Player, e: &Engine, resume: &mut Resume) {
         e.seek_to(0.0);
         pl.ended_handled = false;
     }
-    e.set_flag("pause", !paused);
+    e.set_paused(!paused);
     if !paused {
         pl.save_position(resume);
         pl.pos.saved = Instant::now();
@@ -403,19 +403,27 @@ fn stage_ui(app: &mut App, pl: &mut Player, ui: &mut egui::Ui, frame: &mut efram
         pl.last_activity = Instant::now();
     }
 
-    // Video.
+    // Video, fitted into the stage (only the picture is copied, never the bars).
     if let (Some(Ok(e)), Some(surface)) = (&mut app.video, &mut app.video_surface) {
-        let ppp = ui.ctx().pixels_per_point();
-        let (w, h) = ((stage.width() * ppp).round() as i32, (stage.height() * ppp).round() as i32);
-        if let Some(tex) = e.render(surface, frame, w, h) {
-            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(tex, stage, uv, Color32::WHITE);
+        if let Some(size) = e.video_size() {
+            let ppp = ui.ctx().pixels_per_point();
+            let (fit, w, h) = fit_px(stage, size, ppp);
+            if let Some(tex) = e.render(surface, frame, w, h) {
+                let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(tex, fit, uv, Color32::WHITE);
+            }
+        }
+        if let Some(after) = e.next_repaint() {
+            // egui fires a timed repaint `predicted_dt` (a display frame) early; undo that, or
+            // every video frame costs an extra, empty repaint.
+            let early = ui.ctx().input(|i| i.predicted_dt).clamp(0.0, 0.05);
+            ui.ctx().request_repaint_after(after + Duration::from_secs_f32(early));
         }
     }
 
     // Errors.
     if let Some(err) = engine_err {
-        error_overlay(app, pl, ui, stage, &format!("Video playback needs libmpv: {err}."), true);
+        error_overlay(app, pl, ui, stage, &format!("Video playback is unavailable: {err}."), true);
         return;
     }
     if pl.failed {
@@ -486,6 +494,19 @@ fn stage_ui(app: &mut App, pl: &mut Player, ui: &mut egui::Ui, frame: &mut efram
     if alpha > 0.0 {
         controls(app, pl, ui, stage, alpha);
     }
+}
+
+/// The largest rect with the video's aspect that fits `stage`, centered and snapped to
+/// whole pixels, with its size in pixels.
+fn fit_px(stage: Rect, [vw, vh]: [u32; 2], ppp: f32) -> (Rect, i32, i32) {
+    let (sw, sh) = ((stage.width() * ppp).max(2.0), (stage.height() * ppp).max(2.0));
+    let scale = (sw / vw.max(1) as f32).min(sh / vh.max(1) as f32);
+    let (w, h) = ((vw as f32 * scale).round().max(2.0), (vh as f32 * scale).round().max(2.0));
+    let min = egui::pos2(
+        ((stage.left() * ppp + (sw - w) / 2.0).round()) / ppp,
+        ((stage.top() * ppp + (sh - h) / 2.0).round()) / ppp,
+    );
+    (Rect::from_min_size(min, egui::vec2(w / ppp, h / ppp)), w as i32, h as i32)
 }
 
 fn controls(app: &mut App, pl: &mut Player, ui: &mut egui::Ui, stage: Rect, alpha: f32) {
@@ -565,7 +586,7 @@ fn controls(app: &mut App, pl: &mut Player, ui: &mut egui::Ui, stage: Rect, alph
         .clicked()
     {
         pl.muted = !pl.muted;
-        e.set_flag("mute", pl.muted);
+        e.set_muted(pl.muted);
     }
     // Volume slider.
     let (vr, vresp) = child.allocate_exact_size(egui::vec2(70.0, 20.0), Sense::click_and_drag());
@@ -574,7 +595,7 @@ fn controls(app: &mut App, pl: &mut Player, ui: &mut egui::Ui, stage: Rect, alph
             pl.volume = (((p.x - vr.left()) / vr.width()).clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0;
             pl.muted = false;
             e.set_volume(pl.volume);
-            e.set_flag("mute", false);
+            e.set_muted(false);
         }
     }
     let vl = Rect::from_min_max(egui::pos2(vr.left(), vr.center().y - 2.0), egui::pos2(vr.right(), vr.center().y + 2.0));

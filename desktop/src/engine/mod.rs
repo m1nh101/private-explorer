@@ -4,7 +4,7 @@
 pub mod config;
 mod db;
 mod events;
-mod monitor;
+pub(crate) mod monitor;
 mod props;
 mod scanner;
 mod search;
@@ -18,6 +18,7 @@ pub use db::{Child, Entry};
 pub use service::AuthError;
 pub use events::EngineEvent;
 pub use monitor::Snapshot;
+pub(crate) use monitor::process_sample;
 pub use service::{
     Core, EntryInfo, EntryWithAncestors, RootInfo, SearchHit, SearchOut, MIN_PASSWORD_LEN,
 };

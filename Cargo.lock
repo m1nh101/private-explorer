@@ -2654,7 +2654,7 @@ dependencies = [
  "egui_extras",
  "embed-resource",
  "image",
- "libloading 0.8.9",
+ "memmap2",
  "parking_lot",
  "rand_core",
  "rusqlite",
@@ -2668,6 +2668,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "windows",
+ "windows-core",
  "xxhash-rust",
 ]
 

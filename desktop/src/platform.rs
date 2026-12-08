@@ -122,16 +122,39 @@ mod imp {
     /// working set once, a moment later so the last frees have landed. Pages still in use
     /// fault back in; this only returns idle resident pages (what Task Manager shows).
     pub fn trim_working_set_soon() {
+        trim_working_set_after(std::time::Duration::from_secs(1));
+    }
+
+    static LAST_TRIM_WS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Working set right after the last trim (0 before the first).
+    pub fn last_trim_ws() -> u64 {
+        LAST_TRIM_WS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Same, after `delay`. Also used once after startup has settled, so the pages only
+    /// touched while starting (GL/driver init, index open, password hash) don't linger.
+    pub fn trim_working_set_after(delay: std::time::Duration) {
         use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
         use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-        let _ = std::thread::Builder::new().name("trim".into()).spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        let _ = std::thread::Builder::new().name("trim".into()).spawn(move || {
+            std::thread::sleep(delay);
+            let before = crate::engine::process_sample();
             unsafe {
                 if let Ok(h) = GetProcessHeap() {
                     HeapCompact(h, HEAP_FLAGS(0));
                 }
                 let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
             }
+            let after = crate::engine::process_sample();
+            LAST_TRIM_WS.store(after.working_set, std::sync::atomic::Ordering::Relaxed);
+            const MB: u64 = 1024 * 1024;
+            tracing::info!(
+                "trim: working set {} → {} MB (private {} MB)",
+                before.working_set / MB,
+                after.working_set / MB,
+                after.private_bytes / MB
+            );
         });
     }
 
@@ -180,6 +203,10 @@ mod imp {
         std::process::Command::new("xdg-open").arg(path).spawn().is_ok()
     }
     pub fn trim_working_set_soon() {}
+    pub fn trim_working_set_after(_delay: std::time::Duration) {}
+    pub fn last_trim_ws() -> u64 {
+        u64::MAX
+    }
 
     pub fn format_date(ms: i64) -> String {
         if ms <= 0 { String::new() } else { format!("{ms}") }

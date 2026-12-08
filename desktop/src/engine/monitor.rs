@@ -32,7 +32,7 @@ impl Monitor {
         // Memory is known right away; CPU needs two samples.
         let m = Monitor {
             last: Arc::new(Mutex::new(Snapshot {
-                app_mem: imp::process_memory(),
+                app_mem: imp::process_memory().0,
                 sys_mem_used,
                 sys_mem_total,
                 ..Default::default()
@@ -62,7 +62,7 @@ impl Monitor {
                 let (sys_mem_used, sys_mem_total) = imp::system_memory();
                 let s = Snapshot {
                     app_cpu: app_cpu.clamp(0.0, 100.0) as f32,
-                    app_mem: imp::process_memory(),
+                    app_mem: imp::process_memory().0,
                     sys_cpu: sys_cpu.clamp(0.0, 100.0) as f32,
                     sys_mem_used,
                     sys_mem_total,
@@ -79,6 +79,21 @@ impl Monitor {
     }
 }
 
+/// One reading of this process: CPU time used so far (kernel + user, 100 ns units),
+/// working set and private bytes. Used by the video benchmark.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ProcessSample {
+    pub cpu_100ns: u64,
+    pub working_set: u64,
+    pub private_bytes: u64,
+}
+
+pub(crate) fn process_sample() -> ProcessSample {
+    let (working_set, private_bytes) = imp::process_memory();
+    ProcessSample { cpu_100ns: imp::cpu_times().process, working_set, private_bytes }
+}
+
 #[derive(Default, Clone, Copy)]
 struct CpuTimes {
     /// Kernel + user time of this process.
@@ -92,7 +107,7 @@ struct CpuTimes {
 mod imp {
     use super::CpuTimes;
     use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 
@@ -116,16 +131,18 @@ mod imp {
         out
     }
 
-    pub(super) fn process_memory() -> u64 {
-        let mut pmc = PROCESS_MEMORY_COUNTERS {
-            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+    /// (working set, private bytes) of this process.
+    pub(super) fn process_memory() -> (u64, u64) {
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
             ..Default::default()
         };
         unsafe {
-            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb).as_bool() {
-                pmc.WorkingSetSize as u64
+            let p = &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS;
+            if K32GetProcessMemoryInfo(GetCurrentProcess(), p, pmc.cb).as_bool() {
+                (pmc.WorkingSetSize as u64, pmc.PrivateUsage as u64)
             } else {
-                0
+                (0, 0)
             }
         }
     }
@@ -153,8 +170,8 @@ mod imp {
     pub(super) fn cpu_times() -> CpuTimes {
         CpuTimes::default()
     }
-    pub(super) fn process_memory() -> u64 {
-        0
+    pub(super) fn process_memory() -> (u64, u64) {
+        (0, 0)
     }
     pub(super) fn system_memory() -> (u64, u64) {
         (0, 0)

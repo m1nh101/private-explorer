@@ -19,8 +19,13 @@ const PREFS_KEY: &str = "prefs";
 const RESUME_KEY: &str = "videoResume";
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const FLASH_FOR: Duration = Duration::from_millis(2500);
+/// Quiet time (no listing load, thumbnail work or player) before `App::idle_trim` runs.
+const IDLE_TRIM: Duration = Duration::from_secs(5);
+/// Working-set growth since the last trim that makes an idle trim worthwhile.
+const TRIM_GROWTH: u64 = 32 * 1024 * 1024;
 
-/// Containers mpv plays.
+/// Containers offered to the player. Media Foundation plays most of them; a file it can't
+/// decode shows "can't be played" with "Open in default player".
 pub const VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "webm", "mkv", "mov", "ogv", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "3gp", "vob",
 ];
@@ -145,10 +150,10 @@ pub struct App {
     pub spot: SpotlightState,
     pub settings: SettingsState,
     pub player: Option<Player>,
-    /// The mpv instance, started when the player opens and dropped when it closes.
-    pub video: Option<Result<crate::mpv::Engine, String>>,
-    /// The GL texture mpv draws into; kept (shrunk to 1×1) between player sessions.
-    pub video_surface: Option<crate::mpv::Surface>,
+    /// The video engine, started when the player opens and dropped when it closes.
+    pub video: Option<Result<crate::video::Engine, String>>,
+    /// The GL texture video frames land in; kept (shrunk to 1×1) between player sessions.
+    pub video_surface: Option<crate::video::Surface>,
 
     pub address: AddressState,
     pub flash: Option<(String, Instant)>,
@@ -163,6 +168,8 @@ pub struct App {
     /// Last normal window geometry, written to `window.json` on save.
     geom: Option<crate::store::WindowGeom>,
     saved_geom: Option<crate::store::WindowGeom>,
+    /// When to trim the working set if the app stays idle (see `idle_trim`).
+    trim_due: Option<Instant>,
 }
 
 impl App {
@@ -224,6 +231,7 @@ impl App {
             screenshot: crate::shot::Shot::from_env(),
             geom,
             saved_geom: geom,
+            trim_due: None,
         }
     }
 
@@ -231,6 +239,8 @@ impl App {
 
     pub fn on_unlocked(&mut self) {
         self.unlocked = true;
+        // Startup work (GL init, index open, password hash) counts as a burst for `idle_trim`.
+        self.trim_due = Some(Instant::now() + IDLE_TRIM);
         self.monitor = Some(self.bridge.core.monitor());
         self.bridge.load_roots();
         self.on_route_change();
@@ -502,7 +512,7 @@ impl App {
         self.grid.focused = true;
     }
 
-    /// Tear mpv down (decoder, demuxer, audio output, its GL objects) and free the video
+    /// Tear the video engine down (decoder, audio output, D3D device, GL sharing state) and free the video
     /// texture's storage. Runs inside `update`, where the GL context is current.
     fn release_video(&mut self) {
         let had_engine = matches!(self.video, Some(Ok(_)));
@@ -719,6 +729,30 @@ impl App {
         }
     }
 
+    /// Pages touched by a burst of work (startup, a folder load, thumbnail renders and decodes)
+    /// stay in the working set until Windows needs the memory. Once the app has been quiet for
+    /// `IDLE_TRIM`, return them, as closing the player does, if the working set grew by at least
+    /// `TRIM_GROWTH` since the last trim. Pages still in use fault back in.
+    fn idle_trim(&mut self, ctx: &egui::Context, active: bool) {
+        let now = Instant::now();
+        if active {
+            self.trim_due = Some(now + IDLE_TRIM);
+            ctx.request_repaint_after(IDLE_TRIM);
+            return;
+        }
+        let Some(due) = self.trim_due else { return };
+        // `request_repaint_after` wakes up to a frame early.
+        if now + Duration::from_millis(50) < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.trim_due = None;
+        let ws = crate::engine::process_sample().working_set;
+        if ws > crate::platform::last_trim_ws().saturating_add(TRIM_GROWTH) {
+            crate::platform::trim_working_set_after(Duration::ZERO);
+        }
+    }
+
     // ---------------- keyboard ----------------
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -928,7 +962,9 @@ impl eframe::App for App {
             Overlay::Player => crate::views::player::show(self, ctx, frame),
             Overlay::None => {}
         }
-        self.thumbs.end_frame();
+        let arrived = self.thumbs.end_frame();
+        let active = arrived > 0 || self.loading || self.thumbs.busy() || self.player.is_some();
+        self.idle_trim(ctx, active);
         self.update_title(ctx);
         let label = match self.overlay {
             Overlay::Spotlight => "spotlight",
@@ -973,7 +1009,7 @@ impl eframe::App for App {
         if let Some(p) = self.player.take() {
             p.close(&mut self.resume);
         }
-        // mpv's render context and the surface must be freed while the GL context is current.
+        // The engine's GL registrations and the surface must be freed while the GL context is current.
         self.video = None;
         self.video_surface = None;
     }

@@ -118,15 +118,21 @@ pub fn install_fonts(ctx: &egui::Context) {
         .unwrap_or_else(|| "C:\\Windows".into())
         .join("Fonts");
     // `index` picks a face inside a .ttc collection.
+    //
+    // Fonts are memory-mapped, not read: epaint clones `from_owned` bytes into its glyph
+    // reader (and again on every atlas rebuild), which held msyh.ttc (~20 MB) twice in
+    // private memory. A mapping is file-backed and only the pages touched stay resident.
     let mut load = |name: &str, file: &str, index: u32| -> bool {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                let data = FontData { index, ..FontData::from_owned(bytes) };
-                fonts.font_data.insert(name.to_owned(), Arc::new(data));
-                true
-            }
-            Err(_) => false,
-        }
+        let path = dir.join(file);
+        let data = match map_static(&path) {
+            Some(bytes) => FontData { index, ..FontData::from_static(bytes) },
+            None => match std::fs::read(&path) {
+                Ok(bytes) => FontData { index, ..FontData::from_owned(bytes) },
+                Err(_) => return false,
+            },
+        };
+        fonts.font_data.insert(name.to_owned(), Arc::new(data));
+        true
     };
     let ui = load("segoe", "segoeui.ttf", 0);
     let sb = load("segoe-sb", "seguisb.ttf", 0);
@@ -156,6 +162,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         .insert(FontFamily::Name(SEMIBOLD.into()), with(&[("segoe-sb", sb), ("segoe", ui)], &defaults_prop));
     fonts.families.insert(FontFamily::Monospace, with(&[("consolas", mono)], &defaults_mono));
     ctx.set_fonts(fonts);
+}
+
+/// Map a read-only file for the rest of the process lifetime (the mapping is leaked on
+/// purpose: fonts are installed once and egui needs `'static` bytes).
+fn map_static(path: &std::path::Path) -> Option<&'static [u8]> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: system font files are protected and not modified while mapped.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
+    Some(&map[..])
 }
 
 /// egui style for both themes; the OS theme picks one (`ThemePreference::System`).

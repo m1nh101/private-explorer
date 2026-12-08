@@ -5,7 +5,8 @@ sync live through the Windows directory-change API (`ReadDirectoryChangesW`), an
 Explorer-like grid with Shell thumbnails and a Spotlight-style search (`/`).
 
 It is one exe with a GPU-drawn window (egui over OpenGL). The indexing engine runs in the same
-process: no HTTP server, no port, no browser. Videos play through libmpv.
+process: no HTTP server, no port, no browser. Videos play through Windows Media Foundation
+(hardware decoding, nothing extra to install).
 
 ## Build and run
 
@@ -16,11 +17,10 @@ cargo run --release -- --config config.toml    # build and run
 
 Add folders with the gear icon, or list them in `config.toml` (see `config.example.toml`).
 
-- **Video needs libmpv.** Download `mpv-dev-x86_64-*.7z` from
-  [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and put its
-  `libmpv-2.dll` (or `mpv-2.dll`) next to the exe. You can copy
-  `desktop\vendor\mpv\mpv-2.dll` there, or set `PE_MPV_DLL=<path>` points to another file.
-  Without it, the player offers **Open in default player** instead.
+- **Video uses Media Foundation**, built into Windows: H.264, HEVC, VP9 and AV1 (the last three
+  with their free Microsoft Store extensions), MPEG-2, WMV, in MP4 / MOV / MKV / AVI / WMV / TS
+  containers. For a file it can't decode (e.g. FLV, Theora), the player offers
+  **Open in default player**.
 - **Closing the window stops everything.** The index is committed and the database closed.- **Only one instance runs.** Starting it again brings the open window to the front.
 - **What it remembers:**
   - the window's size, position and maximized state;
@@ -84,7 +84,7 @@ The status bar shows this app's CPU and RAM (working set) and the system's, ever
 |---|---|
 | Search popup | `/`, `Ctrl+K`, `Ctrl+F` — `↑/↓`, `Enter`, `Esc` |
 | Open folder | double-click, `Enter` |
-| Play a video | double-click, `Enter` (any format mpv plays: mp4, mkv, webm, mov, avi, wmv, flv, ts, m2ts, mpg, 3gp, …) |
+| Play a video | double-click, `Enter` (mp4, mkv, webm, mov, avi, wmv, ts, m2ts, mpg, 3gp, …: whatever Media Foundation decodes) |
 | In the player | `↑/↓` volume, `←/→` seek −/+ 5 s, `Shift+←/→` previous / next video, `Space` play/pause, `F` fullscreen, `Esc` close |
 | Type a path | click the empty part of the address bar |
 | Up / back / forward | `Backspace` or `Alt+↑` / `Alt+←` / `Alt+→` (mouse back / forward buttons work too, while browsing, not in the player) |
@@ -103,6 +103,20 @@ each video and resumes there, with a "Start over" link. While it is open, the `/
 and grid keys are off. Clicking the video doesn't pause it: use the Play/Pause button or `Space`
 (double-click toggles full screen).
 
+## Video benchmark
+
+`desktop/src/video/bench.rs` measures the playback pipeline headless: open and seek latency,
+frames delivered vs dropped, per-frame copy cost on the zero-copy and CPU paths, CPU %, peak and
+retained memory, and repeated sessions (to catch leaks).
+
+```powershell
+$env:PE_BENCH_VIDEO="D:\clips\sample.mp4"
+cargo test --release video_bench -- --ignored --nocapture
+```
+
+Options: `PE_BENCH_SECS` (default 15), `PE_BENCH_FAST=1` (adds a 2x phase), `PE_BENCH_CYCLES`
+(default 3), `PE_BENCH_AUDIO=1` (with sound), `PE_BENCH_OUT=<file.json>`.
+
 ## How it works
 
 ```
@@ -111,7 +125,8 @@ desktop/src
   app.rs         UI state: routing, history, listing, selection, keyboard map
   bridge.rs      runs engine calls off the UI thread, delivers results + live events
   views/         grid, toolbar, status bar, spotlight, settings, password, video player
-  mpv.rs         libmpv render API -> OpenGL texture
+  video/         Media Foundation player: IMFMediaEngine (DXVA) -> D3D11 texture -> OpenGL
+                 (zero-copy WGL_NV_DX_interop2, CPU copy fallback); bench.rs = benchmark
   engine/
     service.rs   Core: the engine's API used by the UI
     config.rs    config.toml, path normalisation, include/exclude/media filters

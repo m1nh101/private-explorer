@@ -106,9 +106,17 @@ impl Thumbs {
         })
     }
 
+    /// Renders still in flight or waiting to be retried.
+    pub fn busy(&self) -> bool {
+        self.map.values().any(|s| matches!(s, Slot::Loading { .. } | Slot::Busy { .. }))
+    }
+
     /// Call once per frame after drawing: apply results, cancel unused requests, evict.
-    pub fn end_frame(&mut self) {
+    /// Returns how many results arrived.
+    pub fn end_frame(&mut self) -> usize {
+        let mut arrived = 0;
         while let Ok((key, done)) = self.rx.try_recv() {
+            arrived += 1;
             if let Some(Slot::Loading { used, .. }) = self.map.get(&key) {
                 let used = *used;
                 let slot = match done {
@@ -149,6 +157,7 @@ impl Thumbs {
             self.map.retain(|_, s| !matches!(s, Slot::Failed | Slot::Busy { .. }));
         }
         self.frame += 1;
+        arrived
     }
 }
 

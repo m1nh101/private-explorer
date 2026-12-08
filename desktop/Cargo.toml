@@ -3,7 +3,7 @@ name = "private-explorer"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-description = "Private Explorer: a native Windows file index and browser (egui on OpenGL, libmpv video)"
+description = "Private Explorer: a native Windows file index and browser (egui on OpenGL, Media Foundation video)"
 
 [[bin]]
 name = "private-explorer"
@@ -16,7 +16,7 @@ embed-resource = "3"
 # UI
 eframe = { version = "0.33", default-features = false, features = ["glow", "persistence", "default_fonts", "accesskit"] }
 egui_extras = { version = "0.33", default-features = false, features = ["svg"] }
-libloading = "0.8"
+memmap2 = "0.9"
 # engine
 rusqlite = { version = "0.37", features = ["bundled"] }
 tantivy = "0.24"
@@ -41,7 +41,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -57,6 +64,8 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# `#[implement]` (the Media Foundation event callback) expands to `::windows_core` paths.
+windows-core = "0.61"
 
 [dev-dependencies]
 tempfile = "3"

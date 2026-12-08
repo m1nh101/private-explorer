@@ -107,10 +107,11 @@ fn form(app: &mut App, ui: &mut egui::Ui, w: f32) {
     // Debug builds only: UI automation can pass the password (still verified) through
     // `PE_TEST_PASSWORD`, since synthetic typing is unreliable with input methods.
     #[cfg(debug_assertions)]
-    if st.mode == AuthMode::Login && !st.busy && st.error.is_none() && st.pw.is_empty() {
+    if matches!(st.mode, AuthMode::Login | AuthMode::Setup) && !st.busy && st.error.is_none() && st.pw.is_empty() {
         if let Ok(pw) = std::env::var("PE_TEST_PASSWORD") {
             st.busy = true;
-            app.bridge.auth(AuthOp::Login, pw, String::new());
+            let op = if setup { AuthOp::Setup } else { AuthOp::Login };
+            app.bridge.auth(op, pw, String::new());
             return;
         }
     }
