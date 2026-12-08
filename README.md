@@ -10,20 +10,18 @@ process: no HTTP server, no port, no browser. Videos play through libmpv.
 ## Build and run
 
 ```powershell
-.\run.ps1 -Mode release          # builds target\release\private-explorer.exe and runs it
-.\install-shortcuts.ps1          # Start Menu "Private Explorer" -> the exe + config.toml
+cargo build --release                          # target\release\private-explorer.exe
+cargo run --release -- --config config.toml    # build and run
 ```
 
 Add folders with the gear icon, or list them in `config.toml` (see `config.example.toml`).
 
 - **Video needs libmpv.** Download `mpv-dev-x86_64-*.7z` from
   [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and put its
-  `libmpv-2.dll` (or `mpv-2.dll`) next to the exe. `run.ps1` copies
-  `desktop\vendor\mpv\mpv-2.dll` there for you, and `PE_MPV_DLL=<path>` points to another file.
+  `libmpv-2.dll` (or `mpv-2.dll`) next to the exe. You can copy
+  `desktop\vendor\mpv\mpv-2.dll` there, or set `PE_MPV_DLL=<path>` points to another file.
   Without it, the player offers **Open in default player** instead.
-- **Closing the window stops everything.** The index is committed and the database closed.
-  `stop.ps1` force-stops instances started from this repo (safe: the index is rebuilt if needed).
-- **Only one instance runs.** Starting it again brings the open window to the front.
+- **Closing the window stops everything.** The index is committed and the database closed.- **Only one instance runs.** Starting it again brings the open window to the front.
 - **What it remembers:**
   - the window's size, position and maximized state;
   - sort order, icon size, volume and the player's autoplay-next switch;

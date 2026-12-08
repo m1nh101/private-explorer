@@ -12,9 +12,6 @@ Local-only native Windows app that indexes folders and drives, keeps the index l
 cargo build --release             # target\release\private-explorer.exe
 cargo test                        # search ranking, db subtree ops, text analysis, config
 cargo run -- --config <path>
-.\run.ps1 [-Mode debug|release] [-Config p]   # build + run (copies desktop\vendor\mpv\mpv-2.dll); child in a kill-on-close job
-.\install-shortcuts.ps1           # Start Menu "Private Explorer" -> target\release\private-explorer.exe --config config.toml
-.\stop.ps1                        # force-stop instances started from target\
 ```
 
 - **Startup (`desktop/src/main.rs`):** `platform::single_instance` (named mutex `Local\PrivateExplorerDesktop`; a second launch restores and foregrounds the first window, found by exe path, and exits) → `Config::load` → 2-worker tokio runtime → `Core::start` → `eframe::run_native` (`Renderer::Glow`).
