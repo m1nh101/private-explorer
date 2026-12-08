@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-  Stop Private Explorer servers started from this repo (target\debug or target\release).
+  Stop Private Explorer instances started from this repo (target\debug or target\release).
   A hard kill is safe: SQLite is transactional and the search index is rebuilt at startup
-  when it does not match the database.
+  when it does not match the database. (Closing the window already stops the app cleanly.)
 #>
 $targetDir = (Join-Path $PSScriptRoot "target").ToLower()
 Get-Process private-explorer -ErrorAction SilentlyContinue |

@@ -1,8 +1,5 @@
 # Copy to config.toml (next to the exe or in the working directory), or pass --config <path>.
 
-# Loopback only: the app is meant for local use.
-bind = "127.0.0.1:7878"
-
 # Folders/drives registered on startup. They are not scanned automatically: use Rescan in the
 # UI (gear icon), where more folders can also be added.
 roots = ['D:\', 'E:\Photos']
@@ -29,6 +26,3 @@ exclude = ["$RECYCLE.BIN", "System Volume Information", "$WinREAgent", "node_mod
 # Rescan every root on startup. Default false: the cached index is served and scans run only
 # when you click Rescan.
 scan_on_startup = false
-
-# Open the UI in the default browser on startup (also: --open).
-open_browser = false

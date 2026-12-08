@@ -1,68 +1,60 @@
 # Private Explorer
 
-Local web app that indexes folders/drives into SQLite + Tantivy, keeps the index in sync live
-through the Windows directory-change API (`ReadDirectoryChangesW`), and shows it in an
+A native Windows app that indexes folders/drives into SQLite + Tantivy, can keep the index in
+sync live through the Windows directory-change API (`ReadDirectoryChangesW`), and shows it in an
 Explorer-like grid with Shell thumbnails and a Spotlight-style search (`/`).
 
-## Run
+It is one exe with a GPU-drawn window (egui over OpenGL). The indexing engine runs in the same
+process: no HTTP server, no port, no browser. Videos play through libmpv.
+
+## Build and run
 
 ```powershell
-npm --prefix web install
-npm --prefix web run build          # UI -> web/dist (embedded into the exe at release build)
-cargo build --release
-.\target\release\private-explorer.exe --open
+.\run.ps1 -Mode release          # builds target\release\private-explorer.exe and runs it
+.\install-shortcuts.ps1          # Start Menu "Private Explorer" -> the exe + config.toml
 ```
 
-Then add folders with the gear icon, or list them in `config.toml` (see `config.example.toml`).
-The release exe is self-contained: copy `target\release\private-explorer.exe` anywhere.
+Add folders with the gear icon, or list them in `config.toml` (see `config.example.toml`).
 
-## Start Menu / Command Palette shortcut
+- **Video needs libmpv.** Download `mpv-dev-x86_64-*.7z` from
+  [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and put its
+  `libmpv-2.dll` (or `mpv-2.dll`) next to the exe. `run.ps1` copies
+  `desktop\vendor\mpv\mpv-2.dll` there for you, and `PE_MPV_DLL=<path>` points to another file.
+  Without it, the player offers **Open in default player** instead.
+- **Closing the window stops everything.** The index is committed and the database closed.
+  `stop.ps1` force-stops instances started from this repo (safe: the index is rebuilt if needed).
+- **Only one instance runs.** Starting it again brings the open window to the front.
+- **What it remembers:**
+  - the window's size, position and maximized state;
+  - sort order, icon size, volume and the player's autoplay-next switch;
+  - where you stopped in each video.
 
-```powershell
-.\run.ps1 -Mode release        # build once (and again after changes), then Ctrl+C
-.\install-shortcuts.ps1        # creates "Private Explorer" and "Stop Private Explorer"
-```
-
-**Private Explorer** (`launch.ps1`):
-- If the server is not running, it starts `target\release\private-explorer.exe` hidden, with `config.toml`. It never builds.
-- It then opens the UI in Brave. The system default browser is not changed.
-- The server keeps running after you close the browser.
-- Logs are written to `%LOCALAPPDATA%\PrivateExplorer\logs`.
-
-**Stop Private Explorer** (`stop.ps1`) stops the server. `run.ps1` also stops it before building.
-
-Run `install-shortcuts.ps1` again if you move the repo. If Command Palette doesn't list the new shortcuts yet, run its "Reload" command.
+  This is stored in `%APPDATA%\PrivateExplorer\data`. The title follows the current folder.
+- **Logs:** in the console for debug builds. Release builds write
+  `%LOCALAPPDATA%\PrivateExplorer\logs\desktop.log` (the previous run's log is kept as `.old`).
+- **Flags:** `--config <path>` and `--reset-password`.
 
 ## Password
 
-The first visit opens a popup to set a password (4+ characters). After that, every new browser
-session, and every server restart, asks for it again. The gear dialog has **Lock now** and a
-change-password form (changing it signs out other sessions). Forgot it? Start once with
-`--reset-password` and the next visit asks for a new one. The index itself is not touched.
+The first start asks you to set a password (4+ characters); every later start asks for it. The
+gear dialog has **Lock now** and a change-password form. Forgot it? Start once with
+`--reset-password` and you are asked for a new one. The index itself is not touched.
 
 ## Scanning is manual
 
-Startup does **not** scan. The app serves the cached index (SQLite + Tantivy in the data dir)
-right away and keeps watching roots for live changes. To pick up changes made while the app was
-closed, click **Rescan** (per folder) or **Rescan all** in the gear dialog. A folder added from
+Startup does **not** scan. The app shows the cached index (SQLite + Tantivy in the data dir)
+right away. To pick up changes made on disk, click **Rescan** (per folder) or **Rescan all** in
+the gear dialog.
+
+**Live updates** (gear dialog, **off** by default) watches every root for changes while the app
+runs and applies them as they happen. The switch is stored in the database and takes effect
+immediately. Changes made while it was off (or while the app was closed) still need a Rescan.
+
+A folder added from
 the UI is scanned once when it is added. Folders listed in `config.toml` are registered but stay
 "Not scanned yet" until you rescan them. If the watcher loses events (buffer overflow), the folder
 is marked "Needs rescan" instead of being rescanned on its own. Set `scan_on_startup = true` to
-get the old behavior back.
-
-Development: run the server (`cargo run`) and `npm --prefix web run dev`, then open
-http://localhost:5173 (Vite proxies `/api` to :7878). In debug builds the server also serves
-`web/dist` straight from disk.
-
-Quick build + run script (stopping it, by Ctrl+C or closing the window, also stops the server
-and Vite; the children run in a kill-on-close job object):
-
-```powershell
-.\run.ps1                          # build UI + debug exe, run with config.toml
-.\run.ps1 -Mode release -Open      # release exe, open the browser
-.\run.ps1 -Mode dev                # Vite on :5173 + server (proxy follows the config's bind)
-.\run.ps1 -SkipWeb -Config C:\tmp\test.toml
-```
+scan every root at startup.
 
 ## Include folders
 
@@ -94,10 +86,10 @@ The status bar shows this app's CPU and RAM (working set) and the system's, ever
 |---|---|
 | Search popup | `/`, `Ctrl+K`, `Ctrl+F` — `↑/↓`, `Enter`, `Esc` |
 | Open folder | double-click, `Enter` |
-| Play a video | double-click, `Enter` (mp4, m4v, webm, mkv, mov, ogv) |
+| Play a video | double-click, `Enter` (any format mpv plays: mp4, mkv, webm, mov, avi, wmv, flv, ts, m2ts, mpg, 3gp, …) |
 | In the player | `↑/↓` volume, `←/→` seek −/+ 5 s, `Shift+←/→` previous / next video, `Space` play/pause, `F` fullscreen, `Esc` close |
 | Type a path | click the empty part of the address bar |
-| Up / back / forward | `Backspace` or `Alt+↑` / `Alt+←` / `Alt+→` (mouse back button works too) |
+| Up / back / forward | `Backspace` or `Alt+↑` / `Alt+←` / `Alt+→` (mouse back / forward buttons work too, while browsing, not in the player) |
 | Select | click, `Ctrl+click`, `Shift+click`, arrows, `Shift+arrows`, `Ctrl+A`, type-ahead |
 | Icon size | `Ctrl+wheel` or the view menu |
 
@@ -105,48 +97,54 @@ Search is typo-tolerant (`reprot` → `report.pdf`), accent-insensitive (`bao ca
 matches word prefixes and infixes, splits camelCase / snake_case, and supports `ext:pdf,docx`
 and `type:folder|file` filters. Picking a file opens its folder with the file selected.
 
-Videos open in a centered player over a dimmed, blurred background (click outside it to close).
-The playlist on the right lists the folder's videos in the current sort order. Click one to play it.
-Playback moves on to the next video when one ends. The player remembers where you stopped in each video and resumes
-there, with a "Start over" link. While it is open, the `/` search shortcut and grid keys are
-off. Playback uses the browser's own decoders, so formats such as avi, wmv or flv aren't played.
+Videos open in a centered player over a dimmed background (click outside it to close). The
+playlist on the right lists the folder's videos in the current sort order; click one to play it.
+Playback moves on to the next video when one ends; the autoplay button next to full screen in the
+controls turns that off (on by default, remembered). The player remembers where you stopped in
+each video and resumes there, with a "Start over" link. While it is open, the `/` search shortcut
+and grid keys are off. Clicking the video doesn't pause it: use the Play/Pause button or `Space`
+(double-click toggles full screen).
 
 ## How it works
 
 ```
-server/src
-  main.rs     startup, wiring, graceful shutdown
-  config.rs   config.toml, path normalisation
-  db.rs       SQLite (WAL): entries(path UNIQUE NOCASE, parent_id), subtree ops by path range
-  scanner.rs  reconcile scan: I/O threads list dirs, one writer diffs per directory
-  watcher.rs  ReadDirectoryChangesW per root: rename pairing, overflow -> "needs rescan"
-  sync.rs     single writer thread: debounced change batches, DB + index together
-  search.rs   Tantivy schema (exact / words / prefixes / trigrams) and ranking
-  text.rs     shared name analysis (folding, word split, highlight)
-  thumbs.rs   IShellItemImageFactory on STA workers -> WebP disk cache
-  api.rs      REST + SSE + embedded UI
-web/src       React: virtualized grid, Spotlight, address bar, settings
+desktop/src
+  main.rs        startup: single instance, config, tokio runtime, engine, window
+  app.rs         UI state: routing, history, listing, selection, keyboard map
+  bridge.rs      runs engine calls off the UI thread, delivers results + live events
+  views/         grid, toolbar, status bar, spotlight, settings, password, video player
+  mpv.rs         libmpv render API -> OpenGL texture
+  engine/
+    service.rs   Core: the engine's API used by the UI
+    config.rs    config.toml, path normalisation, include/exclude/media filters
+    db.rs        SQLite (WAL): entries(path UNIQUE NOCASE, parent_id), subtree ops by path range
+    scanner.rs   reconcile scan: I/O threads list dirs, one writer diffs per directory
+    watcher.rs   ReadDirectoryChangesW per root: rename pairing, overflow -> "needs rescan"
+    sync.rs      single writer thread: debounced change batches, DB + index together
+    search.rs    Tantivy schema (exact / words / prefixes / trigrams) and ranking
+    text.rs      shared name analysis (folding, word split, highlight)
+    thumbs.rs    IShellItemImageFactory on STA workers -> WebP disk cache
+    props.rs     media dimensions / duration via the Windows property system
+    monitor.rs   process and system CPU / RAM samples
 ```
 
-- **Sync**: at startup each root is reconciled (only changed rows are written; ~0.3 s for 85k
-  entries when nothing changed), so edits made while the app was off are picked up. While running,
-  changes arrive from the watcher, are debounced (300 ms) and applied in one transaction; folder
-  renames rewrite descendant paths in a single SQL statement instead of rescanning. Lost events
-  (buffer overflow) mark that root "needs rescan" (scans only run on request). The UI is pushed `dir_changed` over SSE.
+- **Sync**: a rescan reconciles a root (only changed rows are written; ~0.3 s for 85k entries
+  when nothing changed). With Live updates on, changes arrive from the watcher, are debounced (300 ms)
+  and applied in one transaction; folder renames rewrite descendant paths in a single SQL
+  statement instead of rescanning. Lost events (buffer overflow) mark that root "needs rescan".
+  The UI is notified of each changed folder and refreshes it.
 - **Search**: only names are indexed; paths are joined from SQLite, so a folder rename touches one
   document. If the index and the DB disagree at startup the index is rebuilt from the DB.
 - **Hardware**: no polling; scanner and thumbnail threads run at background CPU/IO priority;
-  thumbnails are rendered only for tiles in view, cached on disk (LRU-ish, capped) and served
-  `immutable`; the grid renders only visible rows. Measured: 85k entries indexed in 7 s (debug
-  build), ~40–70 MB RAM, 1–4 ms searches, idle CPU 0.
-- **Security**: binds to 127.0.0.1 and rejects non-loopback `Host` headers (DNS rebinding).
+  thumbnails are rendered only for tiles in view and cached on disk (LRU-ish, capped); the grid
+  draws only visible rows. Measured: 85k entries indexed in 7 s (debug build), ~40–70 MB RAM
+  for the engine, 1–4 ms searches, idle CPU 0.
 
 ## Tests
 
 ```powershell
 cargo test            # search ranking, typo/infix/diacritics, subtree rename, text analysis
-npm --prefix web run typecheck
 ```
 
-Limitations: opening files is not implemented yet; live watching is Windows-only (other OSes
-only get scans); symlinks/junctions are skipped.
+Limitations: opening non-video files is not implemented yet; live watching is Windows-only
+(other OSes only get scans); symlinks/junctions are skipped.

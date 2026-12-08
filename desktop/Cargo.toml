@@ -1,0 +1,62 @@
+[package]
+name = "private-explorer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Private Explorer: a native Windows file index and browser (egui on OpenGL, libmpv video)"
+
+[[bin]]
+name = "private-explorer"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies]
+# UI
+eframe = { version = "0.33", default-features = false, features = ["glow", "persistence", "default_fonts", "accesskit"] }
+egui_extras = { version = "0.33", default-features = false, features = ["svg"] }
+libloading = "0.8"
+# engine
+rusqlite = { version = "0.37", features = ["bundled"] }
+tantivy = "0.24"
+crossbeam-channel = "0.5"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+unicode-normalization = "0.1"
+dunce = "1"
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+toml = "0.8"
+# shared
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "fs"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"

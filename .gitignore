@@ -1,10 +1,8 @@
 # build output
 /target
-/web/dist
-**/node_modules
-
-# stray npm install folder (not part of the project)
-/web/web/
+/desktop/gen/
+# libmpv for the desktop video player (see README)
+/desktop/vendor/
 
 # user's own config (config.example.toml is the template)
 config.toml

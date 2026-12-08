@@ -1,26 +1,35 @@
 <#
 .SYNOPSIS
-  Create Start Menu shortcuts "Private Explorer" (launch.ps1) and "Stop Private Explorer"
-  (stop.ps1), so Windows Command Palette / Start search can run them. Safe to re-run;
-  run it again if the repo folder moves.
+  Create the Start Menu shortcut "Private Explorer", which opens the app
+  (target\release\private-explorer.exe), so Windows Start search / Command Palette
+  can run it. Closing the window stops the app, so there is no "Stop" shortcut any more
+  (an old one is removed). Safe to re-run; run it again if the repo folder moves.
+
+  Build the exe first:  .\run.ps1 -Mode release
 #>
+param([string]$Config = "config.toml")
+
 $Root = $PSScriptRoot
 $programs = [Environment]::GetFolderPath("Programs")   # %APPDATA%\Microsoft\Windows\Start Menu\Programs
-$shell = New-Object -ComObject WScript.Shell
-$conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
-$imageres = Join-Path $env:SystemRoot "System32\imageres.dll"
+$exe = Join-Path $Root "target\release\private-explorer.exe"
+$configPath = if ([System.IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $Root $Config }
 
-function New-Shortcut([string]$Name, [string]$Script, [string]$Icon, [string]$Description) {
-  $lnk = $shell.CreateShortcut((Join-Path $programs "$Name.lnk"))
-  # Headless conhost: no console window flashes while the script runs.
-  $lnk.TargetPath = $conhost
-  $lnk.Arguments = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Root $Script)`""
-  $lnk.WorkingDirectory = $Root
-  $lnk.IconLocation = $Icon
-  $lnk.Description = $Description
-  $lnk.Save()
-  Write-Host "Created $(Join-Path $programs "$Name.lnk")"
+if (-not (Test-Path $exe)) {
+  Write-Host "warning: $exe does not exist yet. Build it with: .\run.ps1 -Mode release" -ForegroundColor Yellow
 }
 
-New-Shortcut "Private Explorer" "launch.ps1" "$imageres,3" "Start the Private Explorer server if needed and open it in Brave"
-New-Shortcut "Stop Private Explorer" "stop.ps1" "$imageres,93" "Stop the Private Explorer server"
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut((Join-Path $programs "Private Explorer.lnk"))
+$lnk.TargetPath = $exe
+$lnk.Arguments = if (Test-Path $configPath) { "--config `"$configPath`"" } else { "" }
+$lnk.WorkingDirectory = $Root
+$lnk.IconLocation = "$exe,0"
+$lnk.Description = "Private Explorer"
+$lnk.Save()
+Write-Host "Created $(Join-Path $programs "Private Explorer.lnk")"
+
+$old = Join-Path $programs "Stop Private Explorer.lnk"
+if (Test-Path $old) {
+  Remove-Item $old
+  Write-Host "Removed $old (closing the window stops the app)"
+}

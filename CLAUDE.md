@@ -1,39 +1,42 @@
 # Private Explorer
 
-Local-only web app that indexes Windows folders and drives, keeps the index live, and shows it in an Explorer-like grid with a `/` Spotlight search.
-- **Back end:** Rust in `server/` (axum, SQLite, Tantivy).
-- **Front end:** React 19 + Vite 8 + TypeScript 7 in `web/`.
-- **Packaging:** the UI is embedded into one exe with rust-embed.
+Local-only native Windows app that indexes folders and drives, keeps the index live, and shows it in an Explorer-like grid with a `/` Spotlight search.
+- **One Rust crate** in `desktop/` (package and exe `private-explorer`): an egui 0.33 window on the **glow** (OpenGL) renderer, libmpv for video, and the indexing engine (SQLite, Tantivy) in `desktop/src/engine/`, called in-process. No HTTP server, no web UI.
+- The root `Cargo.toml` is a workspace with the single member `desktop` (it holds the profiles).
 
 `README.md` has the user-facing docs and the keyboard map.
 
 ## Commands
 
 ```powershell
-npm --prefix web run build        # tsc --noEmit + vite build -> web/dist (REQUIRED before a release cargo build)
-cargo build --release             # exe embeds web/dist at compile time
-cargo test                        # from repo root or server/ (search ranking, db subtree ops, text analysis)
-npm --prefix web run typecheck
-cargo run -- --config <path> --open
-npm --prefix web run dev          # :5173, proxies /api -> $env:PE_API or 127.0.0.1:7878
-.\run.ps1 [-Mode debug|release|dev] [-Config p] [-Open] [-SkipWeb]   # build + run; children in a kill-on-close job
-.\install-shortcuts.ps1           # Start Menu "Private Explorer" -> launch.ps1, "Stop Private Explorer" -> stop.ps1
+cargo build --release             # target\release\private-explorer.exe
+cargo test                        # search ranking, db subtree ops, text analysis, config
+cargo run -- --config <path>
+.\run.ps1 [-Mode debug|release] [-Config p]   # build + run (copies desktop\vendor\mpv\mpv-2.dll); child in a kill-on-close job
+.\install-shortcuts.ps1           # Start Menu "Private Explorer" -> target\release\private-explorer.exe --config config.toml
+.\stop.ps1                        # force-stop instances started from target\
 ```
 
-- **Launcher:** `launch.ps1` starts the existing release exe hidden if `/api/auth/status` doesn't answer, without building. Its logs go to `%LOCALAPPDATA%\PrivateExplorer\logs`. It then opens the UI in Brave by path, because the default browser (Edge) must stay unchanged. The shortcuts run through `conhost --headless` so no console window flashes.
+- **Startup (`desktop/src/main.rs`):** `platform::single_instance` (named mutex `Local\PrivateExplorerDesktop`; a second launch restores and foregrounds the first window, found by exe path, and exits) → `Config::load` → 2-worker tokio runtime → `Core::start` → `eframe::run_native` (`Renderer::Glow`).
+  - After the window closes: `core.shutdown()` (10 s cap), then the runtime is shut down.
+  - Release builds use `windows_subsystem = "windows"` and log to `%LOCALAPPDATA%\PrivateExplorer\logs\desktop.log`. A fatal error shows a `MessageBoxW`. `build.rs` embeds `icons/icon.ico` via `app.rc` (embed-resource).
+  - **Glow, not wgpu, on purpose:** mpv's render API is OpenGL-only, so mpv draws into an FBO texture (`frame.register_native_glow_texture`) and egui draws the controls on top of the video.
+  - **Window geometry** is stored by `store::WindowGeom` in `window.json` (eframe storage dir `%APPDATA%\PrivateExplorer\data`), not by eframe: `persist_window` is off, because eframe saves a minimized window as 0×0 at -32000 and then reopens at 64×64. eframe still *reads* its `"window"` key, so `App::save` blanks it.
+- **Config:** `config.toml` at the repo root is the user's own file (gitignored). Don't overwrite it. `config.example.toml` is the template. Flags: `--config <path>`, `--reset-password`. Old configs may still contain `bind` / `open_browser`; unknown keys are ignored.
+- **Testing without touching real data:** use a separate config with its own `data_dir` (e.g. in a temp folder). The default data dir is `%LOCALAPPDATA%\PrivateExplorer`.
 
-- **Embedding:** debug builds serve `web/dist` from disk at runtime (rust-embed debug behavior), so a UI rebuild needs no cargo rebuild. Release builds embed it: rebuild the UI first. `#[allow_missing = true]` means a missing `dist` compiles fine and shows a placeholder page.
-- **Config:** `config.toml` at the repo root is the user's own file (gitignored). Don't overwrite it. `config.example.toml` is the template.
-- **Testing without touching real data:** use a separate config with its own `bind` port and `data_dir` (e.g. in a temp folder). Calls need a session: `POST /api/auth/setup` (fresh data dir) or `/api/auth/login` with `curl -c jar`, then `-b jar`. The default data dir is `%LOCALAPPDATA%\PrivateExplorer`.
+## Engine (desktop/src/engine)
 
-## Architecture (server/src)
+- **`mod.rs`**: declares the modules (only `config` is `pub`) and re-exports what the UI uses (`Core`, `Entry`, `Child`, `RootInfo`, `EntryInfo`, `EntryWithAncestors`, `SearchHit`, `SearchOut`, `EngineEvent`, `Snapshot`, `AuthError`, `MIN_PASSWORD_LEN`, `natural_cmp`).
+- **`service.rs`**: `Core` (Clone), the engine's API. `Core::start` does the whole startup (storage, roots seeding, sync thread, thumbs, monitor); it must run inside a tokio runtime. Methods: roots / add / remove / rescan / rescan_all, `get`, `entry` (with ancestors), `children`, `info`, `lookup`, `search`, `thumb` (async; snaps px to 96/256), `subscribe`, `monitor`, and the password calls (`AuthError`). Most block on SQLite/Tantivy, so the UI calls them through `bridge.rs`.
 
-- **`sync.rs`**: the single writer thread. It alone owns the SQLite write connection and the Tantivy `IndexWriter`. Everything that mutates goes through `Cmd` messages on a crossbeam channel: `StartRoot { id, scan }`, `Rescan`, `RemoveRoot`, `Fs`, `RebuildIndex`, `ApplyFilter`, `Shutdown`.
-  - **Filter signature:** `Config::filter_signature()` (include, exclude, media settings) is stored in `settings` under `FILTER_KEY`. When it differs at startup, `main` sends `ApplyFilter`, which deletes cached entries the filter no longer allows (no rescan) and, if a filter was stored before, marks roots stale (a widened filter needs a Rescan). Any new filter setting must go into the signature.
+- **`sync.rs`**: the single writer thread. It alone owns the SQLite write connection and the Tantivy `IndexWriter`. Everything that mutates goes through `Cmd` messages on a crossbeam channel: `StartRoot { id, scan }`, `Rescan`, `RemoveRoot`, `Fs`, `RebuildIndex`, `ApplyFilter`, `SetWatch`, `Shutdown`.
+  - **Live watching is a switch, off by default.** Stored in `settings` under `WATCH_KEY` (`"1"` = on), loaded into `Hub::watching` (AtomicBool) by `Core::start`. `start_root` starts a watcher only when it is on. `Core::set_watch` flips the atomic and sends `SetWatch`, which persists it and starts (`ensure_watcher`) or drops all watchers. UI: "Live updates" button in Settings; status texts read `Core::watching()`.
+  - **Filter signature:** `Config::filter_signature()` (include, exclude, media settings) is stored in `settings` under `FILTER_KEY`. When it differs at startup, `ApplyFilter` is sent, which deletes cached entries the filter no longer allows (no rescan) and, if a filter was stored before, marks roots stale (a widened filter needs a Rescan). Any new filter setting must go into the signature.
   - **Scans are manual.** Startup sends `StartRoot { scan: cfg.scan_on_startup }` (default false): it watches and serves the cache. Only `add_root` passes `scan: true`. Watcher overflow or a failed batch calls `Hub::mark_stale` (shown as "Needs rescan") instead of scanning.
   - Fs changes are debounced (300 ms, max 2 s) and applied in one transaction per root.
-  - After each batch it broadcasts `DirChanged` through SSE.
-  - Exception: the API inserts root rows directly (busy_timeout covers contention), then sends `StartRoot`.
+  - After each batch it broadcasts `EngineEvent::DirChanged`.
+  - Exception: `Core::add_root` inserts root rows directly (busy_timeout covers contention), then sends `StartRoot`.
 - **`scanner.rs`**: `scan_tree` reconciles a subtree.
   - I/O worker threads only `read_dir`. On Windows `DirEntry::metadata` is free; don't add per-file stat or open calls.
   - The calling thread diffs each directory's listing against its DB children. It writes only changes and deletes missing children with their subtree, so it is a complete mark-and-sweep with no global "seen" set.
@@ -43,67 +46,64 @@ npm --prefix web run dev          # :5173, proxies /api -> $env:PE_API or 127.0.
   - without that cache, renames aren't paired;
   - notify ignores the 0-byte overflow return and loses events silently.
 
-  This watcher pairs OLD_NAME/NEW_NAME into `Renamed`, and turns a 0-byte return into `Overflow`, which triggers a root rescan. Stop = flag + `CancelIoEx` loop in `Drop`.
+  This watcher pairs OLD_NAME/NEW_NAME into `Renamed`, and turns a 0-byte return into `Overflow`, which marks the root stale. Stop = flag + `CancelIoEx` loop in `Drop`.
 - **`db.rs`**: the `entries` table.
   - `path` is `COLLATE NOCASE UNIQUE`. Subtrees are selected with a range, `path >= 'X\' AND path < 'X]'` (`\`+1 = `]`), never `LIKE`, because `_` and `%` appear in file names. See `subtree_range`.
   - A folder rename is one UPDATE that rewrites the path prefix (`move_entry`).
-  - `ReadPool` is a small reusable connection pool for API handlers, which run DB work through `spawn_blocking`.
+  - `ReadPool` is a small reusable pool of read connections for `Core`'s queries.
 - **`search.rs`**: Tantivy indexes **names only**, plus `id`/`root`/`dir`/`ext`. Paths come from SQLite after the search, so a folder rename re-indexes one document.
   - Fields: `exact` (folded full name), `words` (split words), `prefix` (edge n-grams 1..15 of each word and of the compact stem, built in Rust), `tri` (trigrams for infix matches). All analysis is done in Rust (`text.rs`), and the Tantivy tokenizer is a plain whitespace tokenizer named `"ws"`.
   - Ranking per token: word 6 > prefix 3 > fuzzy 1 (distance 1 at 4+ chars, 2 at 8+) > trigram 0.3. Tokens are ANDed, and an exact full-name match gets +20.
   - **Bump `SCHEMA_VERSION` whenever fields or analysis change.** The index is then wiped and rebuilt from SQLite. It is also rebuilt at startup when `num_docs != count(entries)`, which is the crash-consistency strategy.
-- **`text.rs`**: `fold` (lowercase, strip diacritics, `đ`→`d`), `words` (camelCase, digits and separators), `prefixes`, `trigrams_of`, `highlight` (code-point ranges, which the UI splits with `Array.from`), `natural_cmp`.
+- **`text.rs`**: `fold` (lowercase, strip diacritics, `đ`→`d`), `words` (camelCase, digits and separators), `prefixes`, `trigrams_of`, `highlight` (code-point ranges), `natural_cmp`.
 - **`thumbs.rs`**: `IShellItemImageFactory::GetImage` on COM STA threads, the same source as Explorer (preview if a handler exists, else the type icon).
   - Pixel handling: BGRA → RGBA, alpha all zero means opaque, premultiplied alpha gets un-premultiplied. Output is lossless WebP.
   - Disk cache at `data_dir/thumbs/xx/<xxh3>.webp`, keyed by path, mtime, size and px. Sizes are snapped to 96 or 256.
-  - Jobs whose request was dropped (`reply.is_closed()`) are skipped. The URL carries `?v=mtime-size`, so responses are `immutable`.
-- **`api.rs`**: REST under `/api`, SSE `/api/events` (ends on shutdown through a watch channel), and the SPA fallback.
-  - The `local_only` middleware rejects non-loopback `Host` headers. That is why the Vite proxy uses `changeOrigin: true`.
-  - `GET /api/file/{id}` streams an indexed file's bytes through `tower_http::services::ServeFile` (Range, conditional requests, mime type), used by the video player. Only ids in the index can be served. `video/` and `audio/` responses are excluded from compression.
-- **`auth.rs`**: UI password. argon2 PHC string in the `settings` table (`PASSWORD_KEY`). Sessions are in-memory random tokens in an `HttpOnly; SameSite=Strict` session cookie `pe_session`, so a restart locks the UI.
-  - `/api/auth/{status,setup,login,logout,change}` are public. Every other `/api` route sits behind the `require_auth` route_layer (401 `{"error":"locked"}`). The SPA shell stays public.
-  - `--reset-password` deletes the stored hash at startup.
-- **`props.rs`**: media dimensions and duration via `SHGetPropertyStoreFromParsingName` (MTA, once per blocking thread), used by `GET /api/entries/{id}/info`. Folders get recursive totals from `db::subtree_stats` instead.
-- **`monitor.rs`**: samples process and system CPU/RAM every 2 s through Win32 calls (no crate). It broadcasts `ServerEvent::Monitor` and serves the last sample at `/api/monitor`.
-- **`events.rs`**: `Hub` = broadcast sender + per-root scan state shown in `/api/roots`.
+  - Jobs whose request was dropped (`reply.is_closed()`) are skipped.
+- **Password**: argon2 PHC string in the `settings` table (`PASSWORD_KEY`), checked by `Core::{setup,verify,change}_password`. The UI asks for it at every start (`views/auth.rs`). `--reset-password` deletes the stored hash at startup.
+- **`props.rs`**: media dimensions and duration via `SHGetPropertyStoreFromParsingName` (MTA, once per blocking thread), used by `Core::info`. Folders get recursive totals from `db::subtree_stats` instead.
+- **`monitor.rs`**: samples process and system CPU/RAM every 2 s through Win32 calls (no crate) and broadcasts `EngineEvent::Monitor`.
+- **`events.rs`**: `Hub` = broadcast sender + per-root scan state shown in the roots list.
 
-## Front end (web/src)
+## UI (desktop/src)
 
-- **`components/AuthGate.tsx`** wraps `<App/>` in `main.tsx`: the setup or unlock popup. App mounts only when unlocked. A 401 from `api.ts` dispatches the `pe-locked` window event, which shows the popup again.
-- **`App.tsx`** holds the state.
-  - Hash routing: `#/` is home (roots), `#/d/{id}?sel={childId}`. Browser history is the back/forward stack.
-  - The listing is stored as `{dir, items}` and used only when `dir === route.id`. This fixed a bug where a stale listing cleared the pending selection.
-  - `pendingSelect` = `sel` param, or the folder we came from (Explorer-style reselect when going up or back).
-  - Selection and focus are tracked by **id**, not index, so they survive sorting and live refreshes.
-  - Sorting is client-side: `Intl.Collator` numeric, folders first.
-- **`components/FileGrid.tsx`**: a hand-written virtualized grid (absolute-positioned tiles, rows in view + 2 overscan), with an imperative handle for `cols`, `ensureVisible` and `pageRows`. No virtualization library, on purpose.
-- **`VideoPlayer.tsx`**: a centered modal `<video>` over a blurred dark backdrop, with a clickable playlist on the right (thumbnails via `thumbUrl`). It is opened by `openIndex` for `isVideo` files (`api.ts` `VIDEO_EXTS`).
-  - The playlist is a snapshot of the folder's videos in grid order. While it is open, App's global key handler returns early (so `/` is disabled), and the player's own capture-phase listener handles `↑/↓` volume, `←/→` seek ±5 s, `Shift+←/→` prev/next, Space, F and Esc.
-  - Resume positions are kept in localStorage `videoResume` (`"id:size"` → seconds, 300 most recent). A position is saved only if it is ≥ 5 s and not within min(10 s, 10%) of the end.
-- **`SpotlightSearch.tsx`**: 80 ms debounce + AbortController. **`RootsSettings.tsx`**: add, rescan and remove roots. **`AddressBar.tsx`**: breadcrumbs, typed-path lookup, sort and view controls.
-- Styles are one global `styles.css` with CSS variables and a dark mode that follows the OS (no CSS modules).
+Each `views/*.rs` is one screen or overlay (grid, toolbar, statusbar, spotlight, settings, auth, player).
+- **`bridge.rs`**: every `Core` call runs off the UI thread (`spawn_blocking` on the runtime) and returns a `Msg` through a channel plus `request_repaint`. Results carry a generation number, so stale ones are dropped. `core.subscribe()` is forwarded as `Msg::Event`; `Lagged` becomes `Resync`.
+- **`app.rs`**: route + back/forward stacks, `{dir, items}` listing (used only when `dir` matches the route, so a stale listing can't clear the pending selection), selection/focus/anchor **by id** (survives sorting and live refreshes), `pending_select` (Explorer-style reselect of the folder we came from), 150 ms debounces, the full keymap, mouse side buttons (Extra1/Extra2 → back/forward, ignored while an overlay is open), Ctrl+wheel icon size, title. Sorting is client-side: natural order, folders first. **`store.rs`**: prefs, `videoResume` (300 most recent; saved only if ≥ 5 s and not within min(10 s, 10%) of the end) and `WindowGeom`.
+- **`theme.rs`**: `Palette::{LIGHT, DARK}` (follows `visuals.dark_mode`), Segoe UI / Consolas fonts from `C:\Windows\Fonts`, with a CJK fallback (Microsoft YaHei UI = `msyh.ttc` face 1, else JhengHei / SimSun) in every family; line metrics come from the first font, so the fallback doesn't shift layout. **`icons.rs`**: SVG icons rasterized with resvg (`egui_extras` svg) at physical size and cached. **`widgets.rs`**: buttons, `text_input`, `select`, `backdrop`, `card`.
+- **`thumbs.rs`**: texture cache (1500), at most 96 requests in flight; a request not used in a frame is aborted (the oneshot closes, so the engine skips the job). "busy" is retried after 400 ms.
+- **`views/grid.rs`**: hand-virtualized geometry (PAD 12, 2 overscan rows, `tile_at` hit testing).
+- **`mpv.rs`**: libmpv 2.x bound through `libloading`. It looks for `PE_MPV_DLL`, then `mpv-2.dll` / `libmpv-2.dll` next to the exe, then the PATH. Rendering: render API → FBO texture (FLIP_Y 0). An `Engine` (mpv instance) lives only while the player is open: `App::release_video` (player close, lock) drops it, shrinks the `mpv::Surface` texture to 1×1, and trims the working set 1 s later (`platform::trim_working_set_soon`). Dropping the `Engine` frees the render context, then terminates mpv; this must happen while GL is current (inside `update` or `App::on_exit`). The `Surface` (GL texture + FBO) is created once and reused, because eframe can't unregister a native texture. The libmpv DLL is loaded once (`static API`) and never unloaded. **`views/player.rs`**: centered modal with a playlist (the folder's videos in grid order) and custom auto-hiding controls. While it is open, the global keymap is off; the player handles `↑/↓` volume, `←/→` seek ±5 s, `Shift+←/→` prev/next, Space, F and Esc. A single click on the video does nothing (only the Play/Pause button and Space toggle it); double-click toggles full screen. Auto-advance at EOF follows `Prefs::autoplay_next` (default on; toggle button next to full screen in the controls).
+- **egui gotchas (0.33):**
+  - The context lock is not re-entrant. Never call `ctx.*` inside `ctx.data_mut` / `ctx.input` closures; it deadlocks with "Failed to acquire RwLock".
+  - Clamp every computed width with `.max(..)`; a tiny window gives negative widths, which panic.
+  - Inside an `allocate_exact_size` rect, use `ui.new_child`, not `ui.put`: `put` moves the cursor back and the next widget overlaps.
+- **Testing the window** (debug builds, never steal focus; the user may be in a full-screen game, and the OpenKey Vietnamese IME garbles synthetic typing):
+  - `PE_SCREENSHOT=<dir>` saves `<screen>-<theme>.png` once each screen is stable. Writing a name into `<dir>/request.txt` saves `<name>.png` on demand. Frames are read back from GL, so the window needs no focus.
+  - `<dir>/input.txt` injects egui input: `click x y`, `dblclick`, `rclick`, `move`, `wheel x y dy`, `ctrlwheel`, `theme light|dark|system` (points).
+  - Keys: `PostMessage` WM_KEYDOWN/WM_CHAR/WM_KEYUP to the window's HWND. Avoid Telex letters (a e o w d s f r x j) in typed text; OpenKey doubles them.
+  - `PE_TEST_PASSWORD` auto-unlocks; the password is still verified. It only handles *Login*, not first-run *Setup*, and typing a new password by PostMessage is unreliable, so reuse a test `data_dir` that already has a password.
+  - Use a test config with its own `data_dir`. Stop test instances by PID (`CloseMainWindow`), never by image name.
 
 ## Gotchas and conventions
 
 - **Toolchain:** rustc 1.90. The workspace uses `resolver = "3"` + `rust-version` so cargo picks compatible crates.
-  - Majors are pinned on purpose (axum 0.8, tantivy 0.24, rusqlite 0.37, windows 0.61, image 0.25). Newer majors exist with different APIs.
+  - Majors are pinned on purpose (eframe 0.33, tantivy 0.24, rusqlite 0.37, windows 0.61, image 0.25). Newer majors exist with different APIs.
   - Before changing a version, check the signatures in `~/.cargo/registry/src/*/<crate>-<ver>`.
-- **windows 0.61 call style:** handle-ish arguments are `Option<…>` (`GetDC(None)`), and `HGDIOBJ(hbmp.0)` converts a bitmap handle for `GetObjectW`/`DeleteObject`. Needed features are listed in `server/Cargo.toml`. Add new ones there.
-- Tokio needs the `fs` and `net` features (already enabled).
-- **Paths:** stored canonical (`dunce::canonicalize`, no `\\?\` prefix, drive roots keep their trailing `\`). Use `config::dir_prefix` and `path_is_within` (case-insensitive). Roots may not overlap (checked in the API and at config seeding). The data dir is always excluded from indexing.
+- **windows 0.61 call style:** handle-ish arguments are `Option<…>` (`GetDC(None)`), and `HGDIOBJ(hbmp.0)` converts a bitmap handle for `GetObjectW`/`DeleteObject`. Needed features are listed in `desktop/Cargo.toml`. Add new ones there.
+- Tokio features: `rt-multi-thread`, `time`, `sync`, `fs` (thumbnail disk cache).
+- **Module name is `engine`, not `core`**: a local `core` module would clash with Rust's `core` crate in paths.
+- **Paths:** stored canonical (`dunce::canonicalize`, no `\\?\` prefix, drive roots keep their trailing `\`). Use `config::dir_prefix` and `path_is_within` (case-insensitive). Roots may not overlap (checked in `add_root` and at config seeding). The data dir is always excluded from indexing.
 - **Includes:** `include` (config only) is applied by `config::path_allowed`, which allows paths inside an include and the ancestors of an include. Two places use it: `scan_tree` skips disallowed children, so the sweep prunes them, and `Ctx::is_excluded` covers live events. When `include` is non-empty, a root with no include inside it is empty.
 - **Media filter:** `media_only` + `media_extensions` (normalized lowercase, no dot) go through `config::file_allowed`, applied to files only (never folders) in three places: `scanner::list_dir` (workers), `Ctx::reconcile_path` (live events) and `apply_filter` (startup prune).
 - **Excludes:** the `exclude` config matches whole names case-insensitively. Symlinks and junctions are skipped (prevents cycles).
-- **Timestamps:** `mtime` is in milliseconds since the epoch, on both server and client.
+- **Timestamps:** `mtime` is in milliseconds since the epoch.
 - **Release profile:** `panic = "abort"`, thin LTO, strip. Dependencies are built at opt-level 2 even in dev (fast debug runs).
-- **UI checks:**
-  - Headless `msedge --screenshot` with `--virtual-time-budget` hangs because the SSE stream never settles, and plain `--timeout` screenshots too early.
-  - Use `playwright-core` with `chromium.launch({ channel: "msedge" })`, installed in a temp folder (not a project dependency).
 
 ## Not implemented / ideas
 
-- Opening non-video files (double-click shows a status message), and transcoding formats the browser can't play (avi, wmv, flv…).
+- Opening non-video files (double-click shows a status message).
 - Highlighting of fuzzy-only matches.
 - Rubber-band (drag) selection and a context menu.
-- A tray icon or auto-start.
+- A tray icon / close-to-tray, auto-start, and an installer. Window blur behind the player (egui can't blur).
 - Live watching on non-Windows systems (the stub watcher only allows manual rescans).

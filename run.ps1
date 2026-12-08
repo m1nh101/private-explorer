@@ -1,20 +1,17 @@
 <#
 .SYNOPSIS
   Build and run Private Explorer for a quick test. Stopping this script (Ctrl+C, closing
-  the window, or an error) also stops the program and every process it started.
+  the window, or an error) also stops the app.
 
 .EXAMPLE
-  .\run.ps1                              # debug: build UI + cargo build, run the exe
-  .\run.ps1 -Mode release -Open          # release exe (UI embedded), open the browser
-  .\run.ps1 -Mode dev                    # Vite dev server (:5173) + cargo run
-  .\run.ps1 -SkipWeb -Config C:\tmp\test.toml
+  .\run.ps1                              # debug build, run it
+  .\run.ps1 -Mode release                # release build
+  .\run.ps1 -Config C:\tmp\test.toml
 #>
 param(
-  [ValidateSet("debug", "release", "dev")]
+  [ValidateSet("debug", "release")]
   [string]$Mode = "debug",
-  [string]$Config = "config.toml",
-  [switch]$Open,
-  [switch]$SkipWeb
+  [string]$Config = "config.toml"
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,14 +59,16 @@ function Start-Child([string]$File, [string[]]$Arguments) {
 
 function Stop-Tree([System.Diagnostics.Process]$P) {
   if ($P -and -not $P.HasExited) {
-    # /T = the whole process tree (npm -> node -> vite, cargo -> exe).
+    # /T = the whole process tree.
     & taskkill.exe /PID $P.Id /T /F 2>$null | Out-Null
   }
 }
 
-# A running exe locks target\...\private-explorer.exe and makes cargo build fail.
+$exeName = "private-explorer"
+
+# A running exe locks target\...\<exe>.exe and makes cargo build fail.
 $targetDir = (Join-Path $Root "target").ToLower()
-Get-Process private-explorer -ErrorAction SilentlyContinue |
+Get-Process $exeName -ErrorAction SilentlyContinue |
   Where-Object { $_.Path -and $_.Path.ToLower().StartsWith($targetDir) } |
   ForEach-Object {
     Write-Host "Stopping running instance (PID $($_.Id))" -ForegroundColor Yellow
@@ -78,60 +77,33 @@ Get-Process private-explorer -ErrorAction SilentlyContinue |
 
 $configPath = if ([System.IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $Root $Config }
 if (-not (Test-Path $configPath)) {
-  Write-Host "Config $configPath not found; the server will use its defaults." -ForegroundColor Yellow
+  Write-Host "Config $configPath not found; the app will use its defaults." -ForegroundColor Yellow
 }
-$serverArgs = @("--config", "`"$configPath`"")
-if ($Open -and $Mode -ne "dev") { $serverArgs += "--open" }
+$appArgs = @("--config", "`"$configPath`"")
 
-$procs = @()
+$proc = $null
 try {
-  switch ($Mode) {
-    "dev" {
-      Invoke-Step "cargo build" { cargo build }
-      # Point the Vite proxy at the config's `bind` address (children inherit the env).
-      $bind = "127.0.0.1:7878"
-      if (Test-Path $configPath) {
-        $m = Select-String -Path $configPath -Pattern '^\s*bind\s*=\s*["'']([^"'']+)["'']' | Select-Object -First 1
-        if ($m) { $bind = $m.Matches[0].Groups[1].Value }
-      }
-      $env:PE_API = "http://$bind"
-      Write-Host "==> Vite dev server on http://localhost:5173 (API proxied to the server)" -ForegroundColor Cyan
-      $procs += Start-Child "cmd.exe" @("/c", "npm --prefix web run dev")
-      $procs += Start-Child (Join-Path $Root "target\debug\private-explorer.exe") $serverArgs
-      if ($Open) { Start-Process "http://localhost:5173" }
-    }
-    default {
-      if (-not $SkipWeb) {
-        if (-not (Test-Path (Join-Path $Root "web\node_modules"))) {
-          Invoke-Step "npm install" { npm --prefix web install }
-        }
-        Invoke-Step "npm run build (web)" { npm --prefix web run build }
-      }
-      if ($Mode -eq "release") {
-        Invoke-Step "cargo build --release" { cargo build --release }
-      } else {
-        Invoke-Step "cargo build" { cargo build }
-      }
-      $exe = Join-Path $Root "target\$Mode\private-explorer.exe"
-      Write-Host "==> Running $exe (Ctrl+C to stop)" -ForegroundColor Cyan
-      $procs += Start-Child $exe $serverArgs
-    }
+  if ($Mode -eq "release") {
+    Invoke-Step "cargo build --release" { cargo build --release }
+  } else {
+    Invoke-Step "cargo build" { cargo build }
   }
-
-  # Wait until any child exits (or Ctrl+C, which jumps to finally).
-  while (-not ($procs | Where-Object { $_.HasExited })) {
-    Start-Sleep -Milliseconds 300
-  }
-  $dead = $procs | Where-Object { $_.HasExited } | Select-Object -First 1
-  Write-Host "Process $($dead.Id) exited with code $($dead.ExitCode)" -ForegroundColor Yellow
+  $exe = Join-Path $Root "target\$Mode\$exeName.exe"
+  # libmpv (video player), if present in desktop\vendor\mpv (see README).
+  $mpv = Join-Path $Root "desktop\vendor\mpv\mpv-2.dll"
+  if (Test-Path $mpv) { Copy-Item $mpv (Split-Path $exe) -Force }
+  Write-Host "==> Running $exe (Ctrl+C to stop)" -ForegroundColor Cyan
+  $proc = Start-Child $exe $appArgs
+  while (-not $proc.HasExited) { Start-Sleep -Milliseconds 300 }
+  Write-Host "Exited with code $($proc.ExitCode)" -ForegroundColor Yellow
 }
 finally {
-  # Children share this console, so Ctrl+C already reached them: give the server a moment
-  # to shut down cleanly (commit the index, close the DB), then force-kill what is left.
+  # Give the app a moment to shut down cleanly (commit the index, close the DB), then
+  # force-kill what is left.
   $deadline = (Get-Date).AddSeconds(5)
-  while (($procs | Where-Object { -not $_.HasExited }) -and (Get-Date) -lt $deadline) {
+  while ($proc -and -not $proc.HasExited -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 200
   }
-  foreach ($p in $procs) { Stop-Tree $p }
+  Stop-Tree $proc
   Write-Host "Stopped." -ForegroundColor Cyan
 }
